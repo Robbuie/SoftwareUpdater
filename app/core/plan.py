@@ -33,6 +33,10 @@ class Step:
     winget_id: str = ""
     winget_source: str = ""
     unknown_version: bool = False
+    installed: str = ""
+    available: str = ""
+    #: Show the installer's own window: a second try after a silent failure.
+    interactive: bool = False
 
 
 @dataclass
@@ -73,13 +77,23 @@ class Plan:
         return lines
 
 
-def build(items: list[Item]) -> Plan:
+def build(items: list[Item], *, interactive: frozenset[str] | set[str] = frozenset()) -> Plan:
+    """`interactive`: keys of rows whose installer should show its window."""
     plan = Plan()
+    planned: set[str] = set()
     for item in items:
         if item.updatable and item.action == Action.WINGET and item.winget_id:
             source = item.winget_source if item.winget_source in ("winget", "msstore") else ""
-            plan.winget.append(Step(item.key, item.name, item.winget_id, source,
-                                    unknown_version=not is_known(item.installed)))
+            # Copies installed side by side share an id, and one command
+            # covers the id. A second would find nothing left and "fail".
+            if item.winget_id.lower() in planned:
+                continue
+            planned.add(item.winget_id.lower())
+            plan.winget.append(Step(
+                item.key, item.name, item.winget_id, source,
+                unknown_version=item.winget_unknown or not is_known(item.installed),
+                installed=item.installed, available=item.available,
+                interactive=item.key in interactive))
         elif item.updatable and item.action == Action.WU and item.wu_ids:
             plan.wu.append(item)
         elif item.updatable and item.action in (Action.PIP, Action.NPM) and item.tool:

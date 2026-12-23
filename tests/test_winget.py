@@ -69,6 +69,9 @@ def test_upgrade_command():
     assert "--silent" in args and "--include-unknown" in args
     assert args[args.index("--source") + 1] == "winget"
     assert "--silent" not in winget.upgrade_args("X", silent=False)
+    # winget refuses --silent and --interactive together.
+    shown = winget.upgrade_args("X", silent=True, interactive=True)
+    assert "--interactive" in shown and "--silent" not in shown
 
 
 def test_result_codes():

@@ -42,8 +42,14 @@ def test_os_support_by_edition_and_date():
     assert security.os_support(facts, TODAY).level == security.BAD       # ended 2026-10-13
     facts = {"os": {"build": 19045, "edition": "Enterprise"}}
     assert security.os_support(facts, TODAY).level == security.BAD
-    facts = {"os": {"build": 26300, "edition": "Professional"}}
-    assert security.os_support(facts, TODAY).level == security.GOOD
+    for build, version, end in ((26300, "26H2", "2028-10-10"), (28000, "26H1", "2028-03-14")):
+        facts = {"os": {"build": build, "edition": "Professional"}}
+        found = security.os_support(facts, TODAY)
+        assert found.level == security.GOOD
+        assert version in found.summary and end in found.summary
+        assert security.os_support(facts, _dt.date(2028, 11, 1)).level == security.BAD
+    facts = {"os": {"build": 29000, "edition": "Professional"}}
+    assert "newer than" in security.os_support(facts, TODAY).summary
     assert security.os_support({}, TODAY).level == security.UNKNOWN
 
 

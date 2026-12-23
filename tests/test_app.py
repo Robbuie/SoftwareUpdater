@@ -229,3 +229,44 @@ def test_security_page_shows_findings(window):
 def test_cleanup_page_counts_ticked(window):
     page = window.cleanup
     assert "recycle-bin" not in page.checked() and "user-temp" in page.checked()
+
+
+def test_failed_updates_are_offered_again(window, monkeypatch):
+    """What is ticked runs again, the silent failure with its window shown."""
+    from app.core.work import Outcome
+    from app.ui import dialogs
+
+    git, seven = "winget:Git.Git", "winget:7zip.7zip"
+    started = []
+    monkeypatch.setattr(window, "_start_update", started.append)
+    monkeypatch.setattr(dialogs.ChecklistDialog, "exec", lambda self: dialogs.QDialog.Accepted)
+    window._update_finished(Outcome(failed={git: "exit code 1603", seven: "It is open."},
+                                    retry={git: "window", seven: "again"}))
+    assert {s.key: s.interactive for s in started[0].winget} == {git: True, seven: False}
+
+    started.clear()
+    monkeypatch.setattr(dialogs.ChecklistDialog, "exec", lambda self: dialogs.QDialog.Rejected)
+    window._update_finished(Outcome(failed={git: "x"}, retry={git: "window"}))
+    window._update_finished(Outcome(failed={git: "hash"}))
+    assert not started
+
+
+def test_details_say_it_failed_before(window):
+    from app.core.history import Entry
+    from app.ui.window import describe
+
+    item = window.model.item("winget:Git.Git")
+    past = Entry("2026-12-20 10:00:00", item.key, "Git", False, "Exit code 1603.")
+    assert "2026-12-20 10:00: Exit code 1603." in describe(item, "", past)
+
+
+def test_history_window(window):
+    from app.core.history import Entry
+    from app.ui.history import HistoryDialog
+
+    dialog = HistoryDialog(window, [Entry("2026-12-01 10:00:00", "a", "Old", True),
+                                    Entry("2026-12-02 10:00:00", "b", "New", False, "Why")])
+    assert dialog.tree.topLevelItem(0).text(1) == "New" and "Why" in dialog.text.toPlainText()
+    dialog.failures.setChecked(True)
+    assert dialog.tree.topLevelItemCount() == 1
+    assert not HistoryDialog(window, []).copy_button.isEnabled()

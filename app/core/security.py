@@ -13,7 +13,7 @@ runs is updating Defender's definitions, which only fetches Microsoft's own
 files.
 
 Windows support dates are Microsoft's published end-of-updates dates
-(learn.microsoft.com, Windows release health, checked 2026-11-25). A build
+(learn.microsoft.com, Windows release health, checked 2026-12-23). A build
 newer than any in the table is assumed supported; add new versions here as
 Microsoft publishes them.
 """
@@ -50,6 +50,9 @@ SUPPORT: dict[int, tuple[str, str, str]] = {
     22631: ("Windows 11 23H2", "2025-11-11", "2026-11-10"),
     26100: ("Windows 11 24H2", "2026-10-13", "2027-10-12"),
     26200: ("Windows 11 25H2", "2027-10-12", "2028-10-10"),
+    26300: ("Windows 11 26H2", "2028-10-10", "2029-10-09"),
+    # Released before 26H2, for new devices only; its build number is higher.
+    28000: ("Windows 11 26H1", "2028-03-14", "2029-03-13"),
 }
 
 LONG_EDITIONS = ("enterprise", "education", "iot")

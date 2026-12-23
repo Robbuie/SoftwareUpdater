@@ -73,6 +73,11 @@ COMMANDS: dict[str, Command] = {c.id: c for c in (
     _c("update-all", "Update everything available", "Ctrl+Shift+U", "upgrade_all",
        "Update all", "Update every row that has an update this application can install "
                      "(Ctrl+Shift+U)"),
+    _c("update-window", "Update with the installer's window", "", "", "",
+       "Update the selected programs, letting each installer show its window and ask "
+       "questions. For one that fails silently."),
+    _c("history", "Update history...", "Ctrl+H", "", "",
+       "What was updated, when, and why anything failed (Ctrl+H)"),
     _c("select-updates", "Select every update", "Ctrl+A"),
     _c("uninstall", "Uninstall...", "Ctrl+Delete", "trash", "Uninstall",
        "Remove the selected programs, then offer what they left behind (Ctrl+Delete)"),
@@ -169,7 +174,8 @@ SECTION_COMMANDS = {"section-software": "software", "section-cleanup": "cleanup"
 #: separator, or ">name" for a submenu from DYNAMIC.
 MENUS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("&Scan", ("scan", "stop", "-", "export", "-", "exit")),
-    ("&Software", ("update-selected", "update-all", "-", "uninstall", "-", "select-updates",
+    ("&Software", ("update-selected", "update-all", "update-window", "-", "history", "-",
+                   "uninstall", "-", "select-updates",
                    "copy-command", "-", "ignore", "unignore", "-", "vendor", "device-manager",
                    "wu-settings", "wu-optional", "apps-settings")),
     ("&Cleanup", ("clean-targets", "clean-space", "-", "clean-measure", "clean-run", "-",

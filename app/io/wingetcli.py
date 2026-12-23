@@ -55,10 +55,11 @@ def list_upgrades(exe: str, *, timeout: float, include_unknown: bool = True,
 
 
 def upgrade(exe: str, package_id: str, *, timeout: float, silent: bool,
-            unknown_version: bool, source: str = "", cancel: threading.Event | None = None,
+            unknown_version: bool, source: str = "", interactive: bool = False,
+            cancel: threading.Event | None = None,
             on_line: Callable[[str], None] | None = None) -> _run.Result:
     args = winget.upgrade_args(package_id, silent=silent, unknown_version=unknown_version,
-                               source=source)
+                               source=source, interactive=interactive)
     return _run.run([exe, *args], timeout=timeout, cancel=cancel, on_line=on_line, env=ENV)
 
 

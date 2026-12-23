@@ -44,7 +44,8 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
-from app.core import appearance, inventory, oem, plan as _plan, report, updates, work
+from app.core import (appearance, failures, history, inventory, oem, plan as _plan, report,
+                      updates, work)
 from app.core.config import Config, scan_options
 from app.core.inventory import Action, Item, Status
 from app.core.loader import Loader
@@ -54,6 +55,7 @@ from app.theme.tokens import ACCENT_LABELS, ACCENTS, DENSITIES, DENSITY_LABELS, 
 from app.ui import dialogs, winframe
 from app.ui.chrome import MenuBar, ToolBar
 from app.ui.cleanup import CleanupPage
+from app.ui.history import HistoryDialog
 from app.ui.commands import (COMMANDS, DISABLED, HIDDEN, SECTION_COMMANDS, SECTIONS,
                              SHOW_COMMANDS, TOGGLES, State)
 from app.ui.security import SecurityPage
@@ -68,6 +70,7 @@ Alt+1 / Alt+2 / Alt+3     Software, Cleanup, Security
 Ctrl+U                    update the selected rows
 Ctrl+Shift+U              update everything that can be updated here
                           (pip and npm packages only when ticked)
+Ctrl+H                    update history
 Ctrl+Delete               uninstall the selected programs
 Ctrl+A                    select every row with an update
 Delete / Insert           ignore the selected rows, show them again
@@ -101,6 +104,10 @@ class MainWindow(QMainWindow):
         self._update_request = 0
         self._uninstall_request = 0
         self._leftover_request = 0
+        #: The newest attempt per row, from the history file.
+        self._past: dict[str, history.Entry] = {}
+        self._past_request = 0
+        self._history_request = 0
         self._removals: dict[str, str] = {}
         self._scan: Scan | None = None
         self._scan_started = 0.0
@@ -270,6 +277,7 @@ class MainWindow(QMainWindow):
         self.updates.progress.connect(self._update_progress)
         self.updates.ready.connect(self._update_ready)
         self.updates.start_if_wanted()
+        self._past_request = self._loader.submit(work.load_history)
 
         if config.get("scan.on_launch"):
             QTimer.singleShot(400, self.scan)
@@ -354,7 +362,8 @@ class MainWindow(QMainWindow):
     def _rebuild(self, scan: Scan) -> None:
         """New rows from what the scan has so far, keeping the selection and
         anything this session already updated."""
-        keep = {item.key: item for item in self.model.items
+        # By version too: copies installed side by side share a key.
+        keep = {(item.key, item.installed): item for item in self.model.items
                 if item.status in (Status.DONE, Status.FAILED, Status.REMOVED)}
         chosen = {item.key for item in self.selected()}
         manufacturer = str(scan.system.get("manufacturer") or "")
@@ -364,7 +373,7 @@ class MainWindow(QMainWindow):
             include_inbox=bool(self._config.get("drivers.include_inbox")),
             vendor_url=oem.support_url(manufacturer))
         for index, item in enumerate(items):
-            previous = keep.get(item.key)
+            previous = keep.get((item.key, item.installed))
             if previous is not None and (item.status == Status.UPDATE
                                          or previous.status == Status.REMOVED):
                 items[index] = previous
@@ -441,11 +450,14 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------- updates
 
-    def update_items(self, items: list[Item]) -> None:
+    def update_items(self, items: list[Item], *, interactive: set[str] | None = None,
+                     confirmed: bool = False) -> None:
+        """`interactive`: rows whose installer shows its own window.
+        `confirmed`: the user has just chosen these from a list."""
         if self.busy():
             self.flash("Wait for the current job to finish, or press Esc to stop it.")
             return
-        plan = _plan.build(items)
+        plan = _plan.build(items, interactive=interactive or set())
         if plan.empty:
             if items:
                 self.flash("Nothing selected can be updated from here. The details panel "
@@ -456,6 +468,11 @@ class MainWindow(QMainWindow):
         if plan.winget and not (self._scan and self._scan.winget_path):
             self.flash("winget was not found by the last scan.")
             return
+        if not confirmed and not self._confirm_update(plan):
+            return
+        self._start_update(plan)
+
+    def _confirm_update(self, plan: _plan.Plan) -> bool:
         box = QMessageBox(self)
         box.setWindowTitle("Update")
         box.setText(f"Update {len(plan.winget) + len(plan.wu)} "
@@ -475,8 +492,9 @@ class MainWindow(QMainWindow):
         go = box.addButton("Update", QMessageBox.AcceptRole)
         box.addButton("Cancel", QMessageBox.RejectRole)
         box.exec()
-        if box.clickedButton() is not go:
-            return
+        return box.clickedButton() is go
+
+    def _start_update(self, plan: _plan.Plan) -> None:
         settings = work.Settings(
             winget_exe=self._scan.winget_path if self._scan else "",
             silent=bool(self._config.get("winget.silent")),
@@ -502,6 +520,11 @@ class MainWindow(QMainWindow):
             self.model.busy[key] = "Updating..."
             self.model.changed(key)
             self.say(f"winget: updating {name}")
+        elif kind == "wait":
+            _k, key, text = event
+            self.model.busy[key] = "Waiting"
+            self.model.changed(key)
+            self.say(text)
         elif kind == "line":
             _k, key, text = event
             if not _is_progress(text):
@@ -528,11 +551,13 @@ class MainWindow(QMainWindow):
 
     def _mark(self, key: str, ok: bool, note: str) -> None:
         self.model.busy.pop(key, None)
-        item = self.model.item(key)
-        if item is not None:
-            item.status = Status.DONE if ok else Status.FAILED
-            item.note = note
-            self.model.changed(key)
+        # Copies installed side by side share a key; one that was already up
+        # to date took no part in this.
+        for item in self.model.items:
+            if item.key == key and (item.updatable or item.status == Status.DONE):
+                item.status = Status.DONE if ok else Status.FAILED
+                item.note = note
+        self.model.changed(key)
 
     def _update_finished(self, outcome, error: str = "") -> None:
         self._update_request = 0
@@ -555,8 +580,46 @@ class MainWindow(QMainWindow):
                     "Windows needs a restart to finish installing. Save your work and "
                     "restart when it suits you; scan again afterwards to confirm.")
         self.flash("Updates finished. Scan again (F5) to confirm what is installed now.")
+        self._past_request = self._loader.submit(work.load_history)
         self._refresh_selection_details()
         self._refresh_chrome()
+        if outcome is not None and outcome.retry and not outcome.cancelled:
+            self._offer_retry(outcome)
+
+    def _offer_retry(self, outcome) -> None:
+        """The failures a second try could end differently for, each with why
+        it failed and what the second try does. Nothing runs unless chosen."""
+        rows = []
+        for key, how in outcome.retry.items():
+            item = self.model.item(key)
+            if item is None:
+                continue
+            action = ("Show the installer's window" if how == failures.WINDOW
+                      else "Run the same update again")
+            rows.append((key, [item.name, action, outcome.failed.get(key, "")], True))
+        if not rows:
+            return
+        dialog = dialogs.ChecklistDialog(
+            self, title="Try again", heading="These updates failed, but may work on a second try:",
+            note="Close any of these programs that are open first. An installer that shows its "
+                 "window may ask questions. Software > Update history has the full details.",
+            columns=["Program", "Second try", "What went wrong"], rows=rows, accept="Try again")
+        dialog.tree.setColumnWidth(0, 220)
+        dialog.tree.setColumnWidth(1, 190)
+        dialog.resize(940, 420)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        keys = set(dialog.chosen())
+        self.update_items([i for i in self.model.items if i.key in keys and i.updatable],
+                          interactive={k for k in keys if outcome.retry[k] == failures.WINDOW},
+                          confirmed=True)
+
+    def _update_with_window(self) -> None:
+        chosen = [i for i in self.selected() if i.updatable and i.action == Action.WINGET]
+        self.update_items(chosen, interactive={i.key for i in chosen})
+
+    def _open_history(self) -> None:
+        self._history_request = self._loader.submit(work.load_history)
 
     def stop(self) -> None:
         for page in (self.cleanup, self.security):
@@ -691,6 +754,16 @@ class MainWindow(QMainWindow):
             else:
                 self.say(f"Removing leftovers failed: {envelope.error.splitlines()[0]}")
             self._refresh_chrome()
+        elif request == self._past_request:
+            self._past_request = 0
+            self._past = history.latest(envelope.value) if envelope.ok else {}
+            self._refresh_selection_details()
+        elif request == self._history_request:
+            self._history_request = 0
+            if envelope.ok:
+                HistoryDialog(self, envelope.value).exec()
+            else:
+                self.flash("The update history could not be read.")
         elif request == self._tools_request and envelope.ok:
             self._tools = envelope.value or {}
             self._refresh_chrome()
@@ -710,7 +783,8 @@ class MainWindow(QMainWindow):
         if len(items) != 1:
             self.details.setPlainText(f"{len(items)} rows selected." if items else "")
             return
-        self.details.setPlainText(describe(items[0], self._vendor_hint()))
+        self.details.setPlainText(describe(items[0], self._vendor_hint(),
+                                           self._past.get(items[0].key)))
 
     def _vendor_hint(self) -> str:
         installed = [name for name, path in self._tools.items() if path]
@@ -771,6 +845,9 @@ class MainWindow(QMainWindow):
         if id_ == "update-selected":
             n = sum(1 for i in selected if i.updatable)
             return State(enabled=n > 0 and not self.busy(), count=n or None)
+        if id_ == "update-window":
+            return State(enabled=not self.busy() and any(
+                i.updatable and i.action == Action.WINGET for i in selected))
         if id_ == "update-all":
             n = len(self._all_updatable())
             return State(enabled=n > 0 and not self.busy(), count=n or None)
@@ -852,6 +929,8 @@ class MainWindow(QMainWindow):
                 "exit": self.close,
                 "update-selected": lambda: self.update_items(self.selected()),
                 "update-all": lambda: self.update_items(self._all_updatable()),
+                "update-window": self._update_with_window,
+                "history": self._open_history,
                 "uninstall": lambda: self.uninstall_items(self.selected()),
                 "select-updates": self.select_updates,
                 "ignore": lambda: self._ignore(True),
@@ -987,7 +1066,7 @@ class MainWindow(QMainWindow):
 
     def _context_menu(self, at: QPoint) -> None:
         menu = QMenu(self)
-        for id_ in ("update-selected", "uninstall", "copy-command", "-", "ignore", "unignore",
+        for id_ in ("update-selected", "update-window", "uninstall", "copy-command", "-", "ignore", "unignore",
                     "-", "vendor"):
             if id_ == "-":
                 menu.addSeparator()
@@ -1176,13 +1255,15 @@ def _is_progress(text: str) -> bool:
                                                    or "%" in stripped or len(set(stripped)) <= 3)
 
 
-def describe(item: Item, vendor_hint: str = "") -> str:
+def describe(item: Item, vendor_hint: str = "", past: history.Entry | None = None) -> str:
     """The details panel for one row."""
     lines = [item.name, ""]
     status = inventory.STATUS_LABELS.get(item.status, item.status)
     lines.append(f"{'Status':<18}{status}")
     if item.note:
         lines.append(f"{'Last attempt':<18}{item.note}")
+    elif past is not None and not past.ok and item.updatable:
+        lines.append(f"{'Failed before':<18}{past.at[:16]}: {past.note}")
     for label, value in item.facts:
         first, *rest = (value or "").split("\n")
         lines.append(f"{label:<18}{first}")

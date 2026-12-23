@@ -213,14 +213,18 @@ def upgrade_list_args(include_unknown: bool = True) -> list[str]:
 
 
 def upgrade_args(package_id: str, *, silent: bool = True, unknown_version: bool = False,
-                 source: str = "") -> list[str]:
+                 source: str = "", interactive: bool = False) -> list[str]:
     """One package, by exact id, agreeing to its licence so the run does not
-    stop at a prompt nobody can see."""
+    stop at a prompt nobody can see. `interactive` shows the installer's own
+    window; leaving out `--silent` alone does not, since winget then asks for
+    a progress bar and no questions."""
     args = ["upgrade", "--id", package_id, "--exact",
             "--accept-package-agreements", *COMMON]
     if source:
         args += ["--source", source]
-    if silent:
+    if interactive:
+        args.append("--interactive")
+    elif silent:
         args.append("--silent")
     if unknown_version:
         # Without this winget says there is nothing to upgrade for a package
@@ -229,18 +233,68 @@ def upgrade_args(package_id: str, *, silent: bool = True, unknown_version: bool 
     return args
 
 
-#: winget's own result codes that read better in words. The rest are shown as
-#: hex with the last thing winget printed, which is usually the explanation.
+#: winget's result codes an upgrade can end with, in words. From Microsoft's
+#: list (winget-cli, returnCodes.md, read 2026-12-23). Any other is shown as hex
+#: with the last thing winget printed, which is usually the explanation.
 RESULTS: dict[int, str] = {
+    0x8A150001: "winget had an internal error.",
+    0x8A150006: "The installer failed.",
+    0x8A150007: "This package needs a newer winget. Update App Installer first.",
+    0x8A150008: "The download failed.",
+    0x8A15000F: "winget's package list is missing data. Run: winget source reset --force",
+    0x8A150010: "The package has no installer for this computer.",
+    0x8A150011: "The download does not match what winget expected.",
     0x8A150014: "No installed package matched that id.",
+    0x8A150016: "More than one installed package matched that id.",
+    0x8A150019: "winget needs administrator rights for this one.",
+    0x8A15001B: "The Microsoft Store is blocked by policy.",
+    0x8A15001C: "This Microsoft Store app is blocked by policy.",
+    0x8A15001E: "The Microsoft Store app could not be installed.",
     0x8A15002B: "winget found no applicable upgrade for this package.",
-    0x8A150101: "The program is running. Close it and try again.",
-    0x8A150102: "Another installation is in progress. Try again when it finishes.",
+    0x8A15002D: "The installer failed winget's security check.",
+    0x8A15002E: "The download was cut short.",
+    0x8A15003A: "Group Policy blocks this.",
+    0x8A150045: "winget could not open its package list.",
+    0x8A150049: "The installer failed.",
+    0x8A15004B: "winget could not open its package lists.",
+    0x8A15004F: "The version offered is not newer than the one installed.",
+    0x8A150050: "winget cannot read the installed version.",
+    0x8A150052: "The portable program could not be installed.",
+    0x8A150056: "This installer cannot be run as administrator.",
+    0x8A15005C: "The downloaded archive could not be opened.",
+    0x8A15005F: "This package must be told where to install.",
+    0x8A150060: "The downloaded archive failed the malware scan.",
+    0x8A150061: "A version of this package is already installed.",
+    0x8A150068: "The package is pinned in winget, which prevents the upgrade.",
+    0x8A15006D: "A service winget needs is busy or unavailable.",
+    0x8A150101: "The program is running.",
+    0x8A150102: "Another installation is in progress.",
+    0x8A150103: "A file it needs to replace is in use.",
+    0x8A150104: "Something this program depends on is missing.",
+    0x8A150105: "The disk is full.",
+    0x8A150106: "There is not enough memory to install it.",
+    0x8A150107: "The installer could not reach the internet.",
+    0x8A150108: "The installer reported an error.",
     0x8A150109: "Installed; restart Windows to finish.",
+    0x8A15010A: "Windows must be restarted before this can be installed.",
+    0x8A15010B: "Installed; Windows is restarting to finish.",
+    0x8A15010C: "The installation was cancelled.",
+    0x8A15010D: "Another version is already installed.",
+    0x8A15010E: "A newer version is already installed.",
+    0x8A15010F: "Your organization's policy prevents installing this.",
+    0x8A150110: "Something this program depends on could not be installed.",
+    0x8A150111: "Another program is using it.",
+    0x8A150112: "The installer refused its options.",
+    0x8A150113: "The package does not support this computer.",
+    0x8A150114: "The installer cannot upgrade an existing copy.",
+    0x8A150115: "The installer reported an error of its own.",
 }
 
+#: Codes that mean the upgrade went in, and wants a restart.
+RESTART = frozenset({0x8A150109, 0x8A15010B})
+
 #: Codes that mean the upgrade went in.
-SUCCESS = frozenset({0, 0x8A150109})
+SUCCESS = frozenset({0}) | RESTART
 
 
 def explain(code: int) -> str:

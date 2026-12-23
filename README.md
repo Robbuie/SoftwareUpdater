@@ -22,6 +22,8 @@ same refusal to freeze while something slow is being asked.
   Update all. Applications go through winget one at a time; drivers and
   Windows updates go through Windows Update together, after one
   administrator prompt. A confirmation lists exactly what will run first.
+- **Says why an update failed**, and offers a second try where one could
+  help. **Update history** (Ctrl+H) keeps every attempt across restarts.
 - **Opens the PC maker's tool** -- Dell Command Update, Lenovo System Update,
   HP Support Assistant, Intel Driver & Support Assistant -- or the maker's
   driver page when the tool is not installed, for BIOS and firmware.

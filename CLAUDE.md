@@ -143,6 +143,10 @@ the end), `colour.py` (File Compare's `parse_colour` and `mono_font`).
   (provider, INF, version); inbox detection; age. Pure.
 - `winupdate.py` -- Windows Update offers and install results; HRESULTs in
   words. Pure.
+- `failures.py` (0.3) -- what a failed upgrade means: the installer's own exit
+  code and log out of winget's output, in words, and whether a second try
+  could end differently. Pure.
+- `history.py` (0.3) -- one entry per update attempt, and its text. Pure.
 - `versions.py` -- version comparison for matching and sorting. winget
   decides upgrades; this never second-guesses it. Pure.
 - `inventory.py` -- the merge: registry entries tied to winget rows by name
@@ -161,7 +165,7 @@ the end), `colour.py` (File Compare's `parse_colour` and `mono_font`).
 - `space.py` (0.2) -- the folder-size tree (depth-capped) and forgotten
   downloads. Pure.
 - `security.py` (0.2) -- judges the security facts; Windows support dates
-  (`SUPPORT`, from Microsoft's release health page, checked 2026-11-25 --
+  (`SUPPORT`, from Microsoft's release health page, checked 2026-12-23 --
   add new versions as they ship). Pure.
 - `devtools.py` (0.2) -- `py -0p`, `pip list --outdated`, `npm outdated -g`
   parsing and upgrade commands. Pure.
@@ -196,6 +200,8 @@ the end), `colour.py` (File Compare's `parse_colour` and `mono_font`).
   age filters, Recycle Bin, network refusal.
 - `cleaner.py` (0.2) -- measure and clean targets, the elevated cleanup
   batch, the space scan, Downloads.
+- `history.py` (0.3) -- the history file, one JSON object per line, in
+  `%LOCALAPPDATA%\SoftwareUpdater`.
 - `uninstaller.py` (0.2) -- run an uninstaller, find and remove leftovers.
 - `devtools.py` (0.2) -- find Pythons and npm, ask them what is outdated.
 
@@ -203,12 +209,20 @@ the end), `colour.py` (File Compare's `parse_colour` and `mono_font`).
 
 - **winget, as the user, one package at a time.** `winget upgrade --id <id>
   --exact --accept-package-agreements --accept-source-agreements
-  --disable-interactivity [--silent] [--include-unknown] [--source s]`. The
+  --disable-interactivity [--silent | --interactive] [--include-unknown] [--source s]`. The
   application never elevates winget: a per-machine installer asks Windows for
   elevation itself, which shows the UAC prompt for that installer only.
   Packages in winget's "explicit targeting" table (pinned, or changing
   installer type) are marked "(pinned)" and are only updated when chosen,
   which `--id --exact` is.
+- **A failure is retried only when that could change the outcome** (0.3).
+  Another installation in progress is waited out inside the run. An open
+  program, a broken download or a silent installer that failed is offered
+  again afterwards, in a list the user ticks. A hash mismatch is never
+  bypassed.
+- **One winget id, one command.** Copies installed side by side share an id
+  and therefore a row key; an offer belongs to the copy whose version it
+  names (`inventory._upgrade_for`).
 - **Windows Update, elevated, in one batch.** The agent will not install for
   a standard token and does not prompt on its own, so the install script runs
   through `runas`: one prompt for every chosen driver and update. It searches
@@ -253,6 +267,7 @@ F5               scan again              Esc            stop
 Ctrl+U           update selected         Ctrl+Shift+U   update everything available
 Ctrl+A           select every update     Ctrl+C         copy winget command
 Delete / Insert  ignore / show again     Ctrl+1..7      Updates, All, Apps, Drivers, Windows, Dev, Ignored
+Ctrl+H           update history
 Ctrl+F           filter                  Ctrl+D         details panel
 Ctrl+Shift+H     export report           F1             keys
 ```
@@ -322,8 +337,10 @@ own code is a new decision, not an extension of these.
 0.1: scan, list, filter, ignore, update with winget and Windows Update,
 maker's tool, export, `--report`, harness, preview.
 
-0.2 (this): uninstall with leftovers, Cleanup, Find space, Security, pip and
+0.2: uninstall with leftovers, Cleanup, Find space, Security, pip and
 npm, security review (SECURITY.md).
+
+0.3 (this): failed updates explained and retried, update history.
 
 Candidates after the user has run 0.1 on the real machine:
 

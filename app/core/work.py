@@ -8,6 +8,7 @@ Progress events:
     ("start", key, name)                   a winget upgrade began
     ("line", key, text)                    a line of winget's output
     ("done", key, ok, note)                a winget upgrade ended
+    ("wait", key, text)                    waiting for another installation to end
     ("wu-start", count)                    the elevated Windows Update run began
     ("wu-done", InstallResult)             and ended
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 
+from app.core import failures, history
 from app.core import plan as _plan
 from app.core import scan as _scan
 from app.core import winget
@@ -41,53 +43,109 @@ class Settings:
     upgrade_timeout: float = 1800.0
     wu_server: str = "windows-update"
     wu_timeout: float = 3600.0
+    #: Write each attempt to the history file (io/history.py).
+    keep_history: bool = True
 
 
 @dataclass
 class Outcome:
     done: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
+    #: The failures a second try could end differently for, and how it would
+    #: run: failures.AGAIN or failures.WINDOW.
+    retry: dict[str, str] = field(default_factory=dict)
     reboot: bool = False
     cancelled: bool = False
 
 
+#: Another installation holding Windows Installer is waited out: this many
+#: more tries, this many seconds apart.
+BUSY_TRIES = 3
+BUSY_WAIT = 30.0
+
+
+def _now() -> str:
+    import time
+
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _winget_step(job, step: _plan.Step, settings: Settings):
+    """One package, waiting out another installation. Returns (result,
+    failure or None); a cancelled run has no failure."""
+    from app.io import wingetcli
+
+    waits = 0
+    while True:
+        result = wingetcli.upgrade(
+            settings.winget_exe, step.winget_id, timeout=settings.upgrade_timeout,
+            silent=settings.silent, unknown_version=step.unknown_version,
+            source=step.winget_source, interactive=step.interactive, cancel=job.cancel,
+            on_line=lambda text: job.progress(("line", step.key, text)))
+        if result.cancelled:
+            return result, None
+        if result.timed_out:
+            return result, failures.timed_out(settings.upgrade_timeout)
+        if result.missing:
+            return result, failures.Failure(failures.Kind.OTHER,
+                                            f"winget could not be started: {result.err}")
+        if winget.succeeded(result.code):
+            return result, None
+        failure = failures.read(result.code, result.out)
+        if failure.installer_code in failures.RESTART_CODES:
+            return result, None
+        if failure.kind != failures.Kind.BUSY or waits >= BUSY_TRIES:
+            return result, failure
+        waits += 1
+        job.progress(("wait", step.key, f"Another installation is in progress. Trying again in "
+                                        f"{BUSY_WAIT:.0f} seconds ({waits} of {BUSY_TRIES})."))
+        if job.cancel.wait(BUSY_WAIT):
+            result.cancelled = True
+            return result, None
+        job.progress(("start", step.key, step.name))
+
+
 def update(job, plan: _plan.Plan, settings: Settings) -> Outcome:
-    from app.io import wingetcli, wuinstall
+    from app.io import history as store
+    from app.io import wuinstall
 
     outcome = Outcome()
+
+    def record(**values) -> None:
+        if settings.keep_history:
+            store.add(history.Entry(at=_now(), **values))
+
+    if settings.keep_history:
+        store.trim()
     for step in plan.winget:
         if job.cancel.is_set():
             outcome.cancelled = True
             return outcome
         job.progress(("start", step.key, step.name))
-        result = wingetcli.upgrade(
-            settings.winget_exe, step.winget_id, timeout=settings.upgrade_timeout,
-            silent=settings.silent, unknown_version=step.unknown_version,
-            source=step.winget_source, cancel=job.cancel,
-            on_line=lambda text, k=step.key: job.progress(("line", k, text)))
+        result, failure = _winget_step(job, step, settings)
+        about = dict(key=step.key, name=step.name, source="winget", package=step.winget_id,
+                     before=step.installed, after=step.available)
         if result.cancelled:
             outcome.cancelled = True
             job.progress(("done", step.key, False, "Cancelled."))
+            record(ok=False, note="Cancelled.", **about)
             return outcome
-        if result.timed_out:
-            note = f"Stopped after {settings.upgrade_timeout / 60:.0f} minutes without finishing."
-            ok = False
-        elif result.missing:
-            note, ok = f"winget could not be started: {result.err}", False
-        else:
-            ok = winget.succeeded(result.code)
-            note = winget.explain(result.code)
-            if not ok:
-                tail = [line for line in result.out.splitlines() if line.strip()][-1:]
-                if tail and not note.startswith(tail[0]):
-                    note += " " + tail[0].strip()
-            if (result.code & 0xFFFFFFFF) == 0x8A150109:
-                outcome.reboot = True
-        if ok:
+        if failure is None:
+            code = result.code & 0xFFFFFFFF
+            restart = code != 0
+            note = "Installed; restart Windows to finish." if restart else winget.explain(code)
+            outcome.reboot = outcome.reboot or restart
             outcome.done.append(step.key)
+            record(ok=True, note=note, code=code, **about)
         else:
+            note = failure.note
             outcome.failed[step.key] = note
-        job.progress(("done", step.key, ok, note))
+            how = failure.retry(window_shown=step.interactive)
+            if how:
+                outcome.retry[step.key] = how
+            record(ok=False, note=note, code=failure.code, installer_code=failure.installer_code,
+                   log=failure.log, output=history.tail(result.out), **about)
+        job.progress(("done", step.key, failure is None, note))
 
     from app.core import devtools
     from app.io import run as _run
@@ -117,6 +175,9 @@ def update(job, plan: _plan.Plan, settings: Settings) -> Outcome:
             outcome.done.append(item.key)
         else:
             outcome.failed[item.key] = note
+        record(key=item.key, name=item.name, ok=ok, note=note, source=item.source, package=name,
+               before=item.installed, after=item.available,
+               output="" if ok else history.tail(result.err or result.out))
         job.progress(("done", item.key, ok, note))
 
     if plan.wu and not job.cancel.is_set():
@@ -127,11 +188,14 @@ def update(job, plan: _plan.Plan, settings: Settings) -> Outcome:
         by_id = {o.id: o for o in result.outcomes}
         for item in plan.wu:
             results = [by_id[i] for i in item.wu_ids if i in by_id]
-            if results and all(r.ok for r in results):
+            ok = bool(results) and all(r.ok for r in results)
+            text = "; ".join(r.text for r in results) or result.error or "Not installed."
+            if ok:
                 outcome.done.append(item.key)
             else:
-                text = "; ".join(r.text for r in results) or result.error or "Not installed."
                 outcome.failed[item.key] = text
+            record(key=item.key, name=item.name, ok=ok, note=text, source="Windows Update",
+                   before=item.installed, after=item.available)
         outcome.reboot = outcome.reboot or result.reboot
     return outcome
 
@@ -163,6 +227,12 @@ class RemovalOutcome:
     #: What each removed program left, by key, for the user to choose from.
     leftovers: dict = field(default_factory=dict)
     cancelled: bool = False
+
+
+def load_history(job) -> list[history.Entry]:
+    from app.io import history as store
+
+    return store.load()
 
 
 def uninstall(job, removals: list[Removal], others: list[str], *, winget_exe: str,

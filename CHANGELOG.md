@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 -- 2026-12-23
+
+Failed updates say why, and can be tried again.
+
+- **The real reason an update failed.** A failed installer's own exit code is
+  shown, in words where it has a standard meaning, instead of the path of its
+  log. Many more of winget's result codes are explained, with what to do next.
+- **Try again.** After a run, failures that could end differently are listed
+  with a box each: programs that were open, downloads that broke, and
+  installers that failed silently, which run again with their own window.
+  Software > Update with the installer's window does the same at any time.
+  When another installation is in progress, the run waits and tries again by
+  itself, up to three times.
+- **Update history** (Ctrl+H): every update tried from here, with its result,
+  exit codes, log path and the end of a failure's output, ready to copy. It is
+  kept across restarts in %LOCALAPPDATA%\SoftwareUpdater\history.jsonl. A row
+  that failed before says so in its details.
+- **Fixed:** versions installed side by side under one winget id (.NET
+  runtimes) were all marked out of date when one was, and the same update ran
+  once for each.
+- **Fixed:** an upgrade could be refused as "not applicable" when winget could
+  not read the installed version but the registry had one.
+- **Security**: knows the support dates of Windows 11 26H1 and 26H2.
+
 ## 0.2.0 -- 2026-11-25
 
 Three sections now: Software, Cleanup and Security (Alt+1, Alt+2, Alt+3).

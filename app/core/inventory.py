@@ -115,6 +115,9 @@ class Item:
     action: str = Action.NONE
     winget_id: str = ""
     winget_source: str = ""
+    #: winget cannot read the installed version, whatever the registry says.
+    #: It then refuses the upgrade unless told to include unknown versions.
+    winget_unknown: bool = False
     #: winget's second table: an upgrade `winget upgrade --all` leaves out.
     explicit: bool = False
     #: Windows Update ids this row's update installs.
@@ -222,10 +225,21 @@ def _dev(sources: Sources) -> list[Item]:
 
 
 def _apps(sources: Sources) -> list[Item]:
-    upgrades: dict[str, Row] = {}
+    upgrades: dict[str, list[Row]] = {}
     for row in sources.winget_upgrades or []:
-        upgrades.setdefault(row.id.lower(), row)
+        upgrades.setdefault(row.id.lower(), []).append(row)
     listed = list(sources.winget_list or [])
+    # Versions installed side by side (.NET runtimes) share one winget id.
+    versions_of: dict[str, list[str]] = {}
+    for row in listed:
+        versions_of.setdefault(row.id.lower(), []).append(row.version)
+
+    def upgrade_for(row: Row | None) -> Row | None:
+        if row is None:
+            return None
+        return _upgrade_for(row, upgrades.get(row.id.lower(), []),
+                            versions_of.get(row.id.lower(), []))
+
     used: set[int] = set()
     out: list[Item] = []
     winget_answered = sources.winget_list is not None
@@ -235,7 +249,7 @@ def _apps(sources: Sources) -> list[Item]:
         row = listed[index] if index is not None else None
         if index is not None:
             used.add(index)
-        out.append(_app_item(entry, row, upgrades, winget_answered,
+        out.append(_app_item(entry, row, upgrade_for(row), winget_answered,
                              sources.winget_upgrades is not None))
 
     # What winget lists that the registry does not: Store and MSIX apps, and
@@ -243,23 +257,44 @@ def _apps(sources: Sources) -> list[Item]:
     for index, row in enumerate(listed):
         if index in used:
             continue
-        out.append(_app_item(None, row, upgrades, True, sources.winget_upgrades is not None))
+        out.append(_app_item(None, row, upgrade_for(row), True,
+                             sources.winget_upgrades is not None))
 
     # An upgrade winget offers for something neither list produced -- it
     # happens when `list` cut a name we could not match. Never drop an offer.
     shown = {item.winget_id.lower() for item in out if item.winget_id}
-    for key, row in upgrades.items():
+    for key, offered in upgrades.items():
         if key not in shown:
-            out.append(_app_item(None, row, upgrades, True, True))
+            out.append(_app_item(None, offered[0], offered[0], True, True))
     return out
 
 
-def _app_item(entry: Installed | None, row: Row | None, upgrades: dict[str, Row],
+def _same_version(left: str, right: str) -> bool:
+    return left == right or versions.compare(left, right) == 0
+
+
+def _upgrade_for(row: Row, offered: list[Row], installed: list[str]) -> Row | None:
+    """The upgrade that is for this installed copy. With one copy that is
+    whatever winget offers for the id. With several, an offer belongs to the
+    copy whose version it names: the newest runtime is not out of date
+    because an older one beside it is."""
+    if not offered:
+        return None
+    if len(installed) < 2:
+        return offered[0]
+    for offer in offered:
+        if _same_version(offer.version, row.version):
+            return offer
+    if any(_same_version(o.version, v) for o in offered for v in installed):
+        return None
+    return offered[0]
+
+
+def _app_item(entry: Installed | None, row: Row | None, upgrade: Row | None,
               winget_answered: bool, upgrades_answered: bool) -> Item:
     name = entry.name if entry else (row.name if row else "")
     installed = (entry.version if entry and entry.version else (row.version if row else ""))
     tracked = row is not None and row.tracked
-    upgrade = upgrades.get(row.id.lower()) if row is not None else None
     if row is not None and upgrade is None and row.available and tracked:
         # `list` shows an Available column too; `upgrade` is preferred because
         # it honours pins, but if only `list` answered, use what it says.
@@ -283,6 +318,7 @@ def _app_item(entry: Installed | None, row: Row | None, upgrades: dict[str, Row]
         item.available = upgrade.available
         item.action = Action.WINGET
         item.explicit = upgrade.explicit
+        item.winget_unknown = not versions.is_known(upgrade.version)
         item.source = upgrade.source or "winget"
     elif tracked:
         item.status = Status.CURRENT if upgrades_answered else Status.UNKNOWN
